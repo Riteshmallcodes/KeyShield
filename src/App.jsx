@@ -176,9 +176,17 @@ export default function App() {
     <div className="page">
       <header className="header">
         <div className="header-inner">
-          <div>
-            <h1>🛡️ KeyShield</h1>
-            <p>Scan your code, folder or project zip for leaked API keys before you ship.</p>
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M12 2.5 20 5.5v6c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10v-6l8-3Z" fill="#ffffff" fillOpacity="0.22" stroke="#ffffff" strokeWidth="1.8" strokeLinejoin="round" />
+                <path d="m8.5 12 2.4 2.4L15.7 9.6" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <div>
+              <h1>KeyShield</h1>
+              <p>Scan your code, folder or project zip for leaked API keys before you ship.</p>
+            </div>
           </div>
           <a className="insta" href="https://www.instagram.com/money.mantra.hindi/" target="_blank" rel="noreferrer">
             @money.mantra.hindi
@@ -199,9 +207,9 @@ export default function App() {
           onDrop={(e) => { e.preventDefault(); setDragging(false); handleFiles(e.dataTransfer.files); }}
         >
           <div className="panel-head">
-            <h2>1. Paste code, drop a zip, or choose a folder</h2>
+            <h2><span className="step">1.</span> Paste code, drop a zip, or choose a folder</h2>
             <div className="actions">
-              <button type="button" disabled={busy} onClick={() => { clearAll(); setCode(SAMPLE_CODE); }}>
+              <button type="button" className="primary" disabled={busy} onClick={() => { clearAll(); setCode(SAMPLE_CODE); }}>
                 Try sample code
               </button>
               <button type="button" disabled={busy} onClick={() => zipInput.current.click()}>
@@ -285,7 +293,7 @@ export default function App() {
         </section>
 
         <section className="panel">
-          <h2>2. Result</h2>
+          <h2><span className="step">2.</span> Result</h2>
           {!scanned && !busy ? (
             <p className="empty">Paste code, drop a zip or choose a folder above and the result appears here.</p>
           ) : busy && !fileFindings ? (
@@ -294,9 +302,11 @@ export default function App() {
             <>
               <div className={`status ${status.cls}`}>
                 <strong>{status.label}</strong>
-                <span>
-                  {summary.total} finding{summary.total === 1 ? '' : 's'} ·
-                  {' '}Critical {summary.counts.critical} · High {summary.counts.high} · Medium {summary.counts.medium}
+                <span className="status-counts">
+                  <span className="count-pill">{summary.total} finding{summary.total === 1 ? '' : 's'}</span>
+                  <span className="count-pill critical">Critical {summary.counts.critical}</span>
+                  <span className="count-pill high">High {summary.counts.high}</span>
+                  <span className="count-pill medium">Medium {summary.counts.medium}</span>
                 </span>
               </div>
 
@@ -332,7 +342,7 @@ export default function App() {
 
               <div className="actions report-actions">
                 <button type="button" onClick={copyReport}>{copied ? 'Copied ✓' : 'Copy report'}</button>
-                <button type="button" onClick={downloadReport}>Download report</button>
+                <button type="button" className="primary" onClick={downloadReport}>Download report</button>
               </div>
               <p className="hint">
                 Found a real key? Rotate it first — deleting the line is not enough,
