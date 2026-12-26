@@ -1,0 +1,40 @@
+# KeyShield in GitHub Actions — copy this file to
+# .github/workflows/keyshield.yml in your own project.
+#
+# It clones KeyShield, scans your repository with the same scanner
+# core as the web tool, and fails the job (exit code 1) when a leaked
+# secret is found. Values are masked in the log; there is no
+# unmasked output mode.
+#
+# Optional team files in your repo root are picked up automatically
+# if you add the matching flags below:
+#   keyshield.config.json      rule packs / profile / severity
+#   .keyshieldignore           suppressions with reason + expiry
+#   keyshield-baseline.json    only fail on NEW findings
+
+name: KeyShield secret scan
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  keyshield:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out your project
+        uses: actions/checkout@v4
+
+      - name: Check out KeyShield
+        uses: actions/checkout@v4
+        with:
+          repository: Riteshmallcodes/KeyShield
+          path: .keyshield
+
+      - name: Scan for leaked secrets
+        run: |
+          args=()
+          [ -f keyshield.config.json ] && args+=(--config keyshield.config.json)
+          [ -f .keyshieldignore ] && args+=(--ignore .keyshieldignore)
+          [ -f keyshield-baseline.json ] && args+=(--baseline keyshield-baseline.json)
+          node .keyshield/cli/keyshield.mjs . "${args[@]}"

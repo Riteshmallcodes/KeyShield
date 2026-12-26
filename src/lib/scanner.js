@@ -120,6 +120,7 @@ function hasSequentialRun(value, minRun = 6) {
  */
 export function looksLikeRealSecret(value, { password = false } = {}) {
   if (!value || value.length < 12) return false;
+  if (value.startsWith('${')) return false; // template interpolation, not a literal
   if (value.includes('://')) return false; // a URL, not a secret
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false; // an email
   if (isWordLike(value)) return false;
@@ -307,6 +308,84 @@ export const RULES = [
   },
 ];
 
+// Rule packs (inspired by grouped test suites / collections in tools
+// like PHPUnit and Hoppscotch): every rule belongs to one pack so users
+// can switch a whole family on or off, and every finding can explain
+// which signals matched and how confident the match is.
+export const RULE_GROUPS = [
+  'AI keys', 'Cloud & platforms', 'Payments', 'Database', 'Generic', 'Frontend & env',
+];
+
+const RULE_META = {
+  'private-key': { group: 'Cloud & platforms', provider: 'Generic', fixSnippet: 'const key = fs.readFileSync(process.env.PRIVATE_KEY_PATH, "utf8"); // server only' },
+  'openai-key': { group: 'AI keys', provider: 'OpenAI', fixSnippet: 'const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY }); // server only' },
+  'anthropic-key': { group: 'AI keys', provider: 'Anthropic', fixSnippet: 'const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }); // server only' },
+  'google-api-key': { group: 'AI keys', provider: 'Google', fixSnippet: 'const apiKey = process.env.GOOGLE_API_KEY; // plus API + referrer restrictions in Google Cloud Console' },
+  'aws-access-key': { group: 'Cloud & platforms', provider: 'AWS', fixSnippet: '// Prefer an IAM role. If a key is unavoidable, read it from the server environment only.' },
+  'github-token': { group: 'Cloud & platforms', provider: 'GitHub', fixSnippet: 'const token = process.env.GITHUB_TOKEN; // fine-grained, minimum scopes, server/CI only' },
+  'stripe-secret': { group: 'Payments', provider: 'Stripe', fixSnippet: 'const stripe = new Stripe(process.env.STRIPE_SECRET_KEY); // server only; pk_ key stays in frontend' },
+  'stripe-webhook': { group: 'Payments', provider: 'Stripe', fixSnippet: 'const event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET);' },
+  'razorpay-secret': { group: 'Payments', provider: 'Razorpay', fixSnippet: 'const razorpay = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });' },
+  'supabase-secret': { group: 'Database', provider: 'Supabase', fixSnippet: '// Frontend: publishable/anon key + Row Level Security. Secret key: server only, if at all.' },
+  'slack-token': { group: 'Cloud & platforms', provider: 'Slack', fixSnippet: 'const slack = new WebClient(process.env.SLACK_BOT_TOKEN); // server only' },
+  'sendgrid-key': { group: 'Cloud & platforms', provider: 'SendGrid', fixSnippet: 'sgMail.setApiKey(process.env.SENDGRID_API_KEY); // server only, restricted key' },
+  'npm-token': { group: 'Cloud & platforms', provider: 'npm', fixSnippet: '// .npmrc: //registry.npmjs.org/:_authToken=${NPM_TOKEN}  (value from CI secrets)' },
+  'database-url': { group: 'Database', provider: 'Database', fixSnippet: 'const db = connect(process.env.DATABASE_URL); // server only, rotate the password first' },
+  'jwt': { group: 'Generic', provider: 'JWT', fixSnippet: '// Never hard-code tokens. Fetch short-lived tokens at runtime; rotate long-lived ones.' },
+  'generic-secret': { group: 'Generic', provider: 'Generic', fixSnippet: 'const apiKey = process.env.API_KEY; // server only; document the name in .env.example' },
+  'frontend-secret': { group: 'Frontend & env', provider: 'Frontend env', fixSnippet: '// Remove the VITE_/NEXT_PUBLIC_ prefix and call your own backend route instead.' },
+  'env-file': { group: 'Frontend & env', provider: 'Env file', fixSnippet: '# .gitignore\n.env\n.env.*\n!.env.example' },
+};
+
+for (const rule of RULES) Object.assign(rule, RULE_META[rule.id]);
+
+// Rules that are not simple regexes but still belong to packs and can
+// be switched off through config.
+export const EXTRA_RULES = [
+  {
+    id: 'frontend-secret', name: 'Secret in frontend env variable (ships to browser)',
+    severity: 'critical', ...RULE_META['frontend-secret'],
+    why: 'Frontend-prefixed variables are copied into the JavaScript bundle at build time.',
+    fix: 'Remove the prefix, read the value only in server code, and rotate the secret.',
+  },
+  {
+    id: 'env-file', name: '.env file included', severity: 'high', ...RULE_META['env-file'],
+    why: 'A real .env file usually holds live secrets.',
+    fix: 'Add .env to .gitignore and commit only .env.example with empty values.',
+  },
+];
+
+export const ALL_RULES = [...RULES, ...EXTRA_RULES];
+export const RULE_BY_ID = Object.fromEntries(ALL_RULES.map((r) => [r.id, r]));
+
+// Stable, masked fingerprints (Bruno-style local identity): the same
+// secret keeps the same fingerprint across scans, so ignore lists and
+// baselines keep working even when line numbers move. The fingerprint
+// is a hash of rule + masked value — never of the full secret.
+export function fingerprintOf(ruleId, masked) {
+  const input = `${ruleId}|${masked}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    h1 = Math.imul(h1 ^ input.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + input.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  return `${ruleId}:${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function withEvidence(finding, { signals, confidence }) {
+  const meta = RULE_META[finding.ruleId] || {};
+  return {
+    ...finding,
+    group: meta.group || 'Generic',
+    provider: meta.provider || 'Generic',
+    fixSnippet: meta.fixSnippet || '',
+    signals,
+    confidence,
+    fingerprint: fingerprintOf(finding.ruleId, finding.masked),
+  };
+}
+
 const FRONTEND_PREFIX = /\b(VITE_|NEXT_PUBLIC_|REACT_APP_|EXPO_PUBLIC_)([A-Z0-9_]*)\s*=\s*["']?([^\s"']{8,})["']?/g;
 const SECRET_WORDS = /(SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|API_KEY|ACCESS_KEY|SERVICE_ROLE)/;
 const SAFE_PUBLIC = /^(pk_(live|test)_|sb_publishable_|rzp_(live|test)_)/;
@@ -350,7 +429,21 @@ const DEV_DB_PASSWORDS = new Set([
  * Each finding: { ruleId, name, severity, masked, line, why, fix, file,
  *                 locations, occurrences }
  */
-export function scanText(text, fileName = 'pasted code') {
+export function ruleEnabled(ruleId, options = {}) {
+  const group = (RULE_META[ruleId] || {}).group;
+  if (options.enabledRules && !options.enabledRules.includes(ruleId)) return false;
+  if (options.disabledRules && options.disabledRules.includes(ruleId)) return false;
+  if (options.enabledGroups && group && !options.enabledGroups.includes(group)) return false;
+  if (options.disabledGroups && group && options.disabledGroups.includes(group)) return false;
+  return true;
+}
+
+export function severityAtLeast(severity, minSeverity) {
+  if (!minSeverity) return true;
+  return SEVERITY_ORDER[severity] <= SEVERITY_ORDER[minSeverity];
+}
+
+export function scanText(text, fileName = 'pasted code', options = {}) {
   if (!text) return [];
   const findings = [];
   const lineOf = makeLineLookup(text);
@@ -358,6 +451,7 @@ export function scanText(text, fileName = 'pasted code') {
   const inExampleFile = isExampleFile(fileName);
 
   for (const rule of RULES) {
+    if (!ruleEnabled(rule.id, options)) continue;
     rule.regex.lastIndex = 0;
     let m;
     while ((m = rule.regex.exec(text)) !== null) {
@@ -376,7 +470,8 @@ export function scanText(text, fileName = 'pasted code') {
           // A random-looking value in a test/example file is usually a
           // fixture. Report it softly instead of crying leak — but a
           // provider-format key (other rules) stays critical even here.
-          severity = 'medium';
+          // Backend-strict profile keeps it high instead of softening.
+          severity = options.strictTestFiles ? 'high' : 'medium';
           name = inTestFile
             ? 'Hard-coded secret assignment (in test file — likely a dummy value, verify manually)'
             : 'Hard-coded secret assignment (in example file — likely a dummy value, verify manually)';
@@ -406,18 +501,44 @@ export function scanText(text, fileName = 'pasted code') {
           continue; // anon key is public by design when RLS is on
         }
       }
+      if (!severityAtLeast(severity, options.minSeverity)) continue;
       const line = lineOf(m.index);
-      findings.push({
+      // Evidence panel data (Playwright trace-style): why this matched.
+      let signals;
+      let confidence = 'high';
+      if (rule.id === 'generic-secret') {
+        signals = [
+          'Secret-looking variable name with a hard-coded value',
+          `Value looks random (entropy ${shannonEntropy(value).toFixed(1)}, mixed character classes, not word-like)`,
+        ];
+        confidence = (inTestFile || inExampleFile) ? 'uncertain' : 'medium';
+        if (inTestFile || inExampleFile) signals.push('Sits in a test/example file, where dummy fixtures are normal');
+      } else if (rule.id === 'database-url') {
+        signals = ['Connection string contains a non-dummy password'];
+      } else if (rule.id === 'jwt') {
+        const payload = decodeJwtPayload(m[0]);
+        signals = [payload && payload.role
+          ? `JWT payload decoded locally: role = ${payload.role}`
+          : 'JWT-shaped token (three base64 parts); role could not be confirmed'];
+        confidence = payload && payload.role === 'service_role' ? 'high' : 'uncertain';
+      } else {
+        signals = [`Matches the known ${rule.provider || rule.name} key format`, 'Not a placeholder or publishable key'];
+        if (inTestFile) signals.push('Found in a test file, but provider-format keys stay critical — fixtures should use fakes');
+      }
+      findings.push(withEvidence({
         ruleId: rule.id, name, severity,
         masked: mask(value), line,
         why, fix: rule.fix, file: fileName,
         locations: [{ file: fileName, line }], occurrences: 1,
         ...(inTestFile ? { inTestFile: true } : {}),
-      });
+      }, { signals, confidence }));
     }
   }
 
   // Frontend-secret trap: VITE_ / NEXT_PUBLIC_ values ship to every browser.
+  if (!ruleEnabled('frontend-secret', options) || !severityAtLeast('critical', options.minSeverity)) {
+    return dedupeFindings(findings);
+  }
   FRONTEND_PREFIX.lastIndex = 0;
   let fm;
   while ((fm = FRONTEND_PREFIX.exec(text)) !== null) {
@@ -431,7 +552,7 @@ export function scanText(text, fileName = 'pasted code') {
     if (!looksSecretValue && !looksLikeRealSecret(value)) continue;
     if (looksSecretValue && isPlaceholder(value)) continue;
     const line = lineOf(fm.index);
-    findings.push({
+    findings.push(withEvidence({
       ruleId: 'frontend-secret',
       name: `Secret in ${prefix} variable (ships to browser)`,
       severity: 'critical',
@@ -441,7 +562,13 @@ export function scanText(text, fileName = 'pasted code') {
       file: fileName,
       locations: [{ file: fileName, line }], occurrences: 1,
       ...(inTestFile ? { inTestFile: true } : {}),
-    });
+    }, {
+      signals: [
+        `${prefix} prefix means the value is copied into the public JavaScript bundle`,
+        looksSecretValue ? 'Value matches a known secret key format' : 'Variable name and random-looking value both look secret',
+      ],
+      confidence: 'high',
+    }));
   }
 
   return dedupeFindings(findings);
@@ -451,26 +578,30 @@ export function scanText(text, fileName = 'pasted code') {
  * Scan one named file: the .env-file warning plus all secret patterns.
  * Used for loose files, folder uploads and zip entries alike.
  */
-export function scanOneFile(name, text) {
+export function scanOneFile(name, text, options = {}) {
   const findings = [];
-  if (/(^|\/)\.env(\.|$)/.test(name) && !/example|sample|template/.test(name)) {
-    findings.push({
+  if (ruleEnabled('env-file', options) && severityAtLeast('high', options.minSeverity) &&
+      /(^|\/)\.env(\.|$)/.test(name) && !/example|sample|template/.test(name)) {
+    findings.push(withEvidence({
       ruleId: 'env-file', name: '.env file included', severity: 'high',
       masked: name, line: 1,
       why: 'A real .env file usually holds live secrets. If this file reaches GitHub, every value in it is public.',
       fix: 'Add .env to .gitignore, commit only .env.example with empty values, and rotate anything already pushed.',
       file: name,
       locations: [{ file: name, line: 1 }], occurrences: 1,
-    });
+    }, {
+      signals: ['A real .env file (not .env.example) was included in the scan'],
+      confidence: 'medium',
+    }));
   }
-  findings.push(...scanText(text, name));
+  findings.push(...scanText(text, name, options));
   return findings;
 }
 
-export function scanFiles(files) {
+export function scanFiles(files, options = {}) {
   // files: [{ name, text }] — duplicates across files/folders are merged.
   const all = [];
-  for (const f of files) all.push(...scanOneFile(f.name, f.text));
+  for (const f of files) all.push(...scanOneFile(f.name, f.text, options));
   return dedupeFindings(all);
 }
 
@@ -491,8 +622,13 @@ export function buildReport(findings, meta = {}) {
   if (typeof meta.scannedFiles === 'number') {
     lines.push(`Files scanned: ${meta.scannedFiles}${typeof meta.skippedFiles === 'number' ? ` · Files skipped: ${meta.skippedFiles}` : ''}`);
   }
+  if (meta.verdict) lines.push(`Verdict: ${meta.verdict}`);
+  if (typeof meta.incompleteFiles === 'number' && meta.incompleteFiles > 0) {
+    lines.push(`Files that could not be read (incomplete): ${meta.incompleteFiles}`);
+  }
   lines.push(
     `Findings: ${total} (Critical ${counts.critical}, High ${counts.high}, Medium ${counts.medium})`,
+    'Values are masked on purpose. KeyShield never exports full secret values — masking is the protection.',
     '',
   );
   for (const f of findings) {
@@ -502,6 +638,7 @@ export function buildReport(findings, meta = {}) {
       for (const loc of f.locations) lines.push(`  - ${loc.file}:${loc.line}`);
     }
     lines.push(`  Why: ${f.why}`);
+    if (f.signals && f.signals.length) lines.push(`  Evidence (${f.confidence || 'medium'} confidence): ${f.signals.join('; ')}`);
     lines.push(`  Fix: ${f.fix}`);
   }
   if (total === 0) lines.push('No common secret patterns found. This is not a guarantee of safety.');

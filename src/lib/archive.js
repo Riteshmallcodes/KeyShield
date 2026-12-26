@@ -119,7 +119,7 @@ const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
  * onProgress({ done, total }) is called after every chunk.
  * Returns { findings, scannedFiles, bytesScanned, unreadable }.
  */
-export async function scanEntries(selected, onProgress) {
+export async function scanEntries(selected, onProgress, options = {}) {
   const findings = [];
   let bytesScanned = 0;
   let unreadable = 0;
@@ -134,7 +134,7 @@ export async function scanEntries(selected, onProgress) {
         unreadable += 1;
       } else {
         bytesScanned += text.length;
-        findings.push(...scanOneFile(entry.path, text));
+        findings.push(...scanOneFile(entry.path, text, options));
       }
     } catch {
       unreadable += 1;
