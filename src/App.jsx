@@ -1,5 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { scanText, scanFiles, summarize, buildReport, SAMPLE_CODE, RULES } from './lib/scanner.js';
+import { scanText, summarize, buildReport, SAMPLE_CODE, RULES } from './lib/scanner.js';
+import {
+  readZipEntries, fileEntries, selectEntries, scanEntries,
+  formatBytes, LARGE_ZIP_BYTES, MAX_ZIP_BYTES,
+} from './lib/archive.js';
 
 const STATUS_TEXT = {
   danger: { label: 'Danger — secrets found', cls: 'danger' },
@@ -7,13 +11,23 @@ const STATUS_TEXT = {
   clean: { label: 'No common leaks found', cls: 'clean' },
 };
 
+const MAX_SHOWN_FINDINGS = 200;
+
+function isZip(file) {
+  return /\.zip$/i.test(file.name) || file.type === 'application/zip';
+}
+
 export default function App() {
   const [code, setCode] = useState('');
   const [fileFindings, setFileFindings] = useState(null);
-  const [fileNames, setFileNames] = useState([]);
+  const [scanMeta, setScanMeta] = useState(null);
+  const [progress, setProgress] = useState(null); // { done, total, label }
+  const [notice, setNotice] = useState(null); // { kind: 'warn' | 'error', text }
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
+  const zipInput = useRef(null);
+  const folderInput = useRef(null);
 
   const findings = useMemo(() => {
     if (fileFindings) return fileFindings;
@@ -23,41 +37,140 @@ export default function App() {
   const summary = summarize(findings);
   const scanned = Boolean(code.trim() || fileFindings);
   const status = STATUS_TEXT[summary.status];
-
-  async function handleFiles(list) {
-    const files = [];
-    for (const file of list) {
-      if (file.size > 2 * 1024 * 1024) continue;
-      files.push({ name: file.name, text: await file.text() });
-    }
-    if (!files.length) return;
-    setFileNames(files.map((f) => f.name));
-    setFileFindings(scanFiles(files));
-    setCode('');
-  }
+  const busy = progress !== null;
 
   function clearAll() {
     setCode('');
     setFileFindings(null);
-    setFileNames([]);
+    setScanMeta(null);
+    setNotice(null);
     setCopied(false);
   }
 
+  /**
+   * Scan a batch of entries ({ path, size, loadText }) with filtering
+   * and progress, then merge the result into the current report state.
+   */
+  async function scanBatch(entries, { source, filterExtensions }) {
+    const { selected, skipped } = selectEntries(entries, { filterExtensions });
+    const skippedTotal = Object.values(skipped).reduce((a, b) => a + b, 0);
+    setProgress({ done: 0, total: selected.length, label: source });
+    const result = await scanEntries(selected, ({ done, total }) => {
+      setProgress({ done, total, label: source });
+    });
+    return { ...result, skipped, skippedTotal, totalEntries: entries.length };
+  }
+
+  async function runScan(jobs) {
+    // jobs: [{ source, entries, filterExtensions }] — run one by one so
+    // a zip + loose files dropped together still produce one report.
+    setNotice(null);
+    setCode('');
+    const started = performance.now();
+    const allFindings = [];
+    let scannedFiles = 0;
+    let skippedFiles = 0;
+    let bytesScanned = 0;
+    const sources = [];
+    try {
+      for (const job of jobs) {
+        const r = await scanBatch(job.entries, job);
+        allFindings.push(...r.findings);
+        scannedFiles += r.scannedFiles;
+        skippedFiles += r.skippedTotal + r.unreadable;
+        bytesScanned += r.bytesScanned;
+        sources.push(job.source);
+      }
+    } finally {
+      setProgress(null);
+    }
+    const order = { critical: 0, high: 1, medium: 2 };
+    allFindings.sort((a, b) => order[a.severity] - order[b.severity] || a.file.localeCompare(b.file) || a.line - b.line);
+    setFileFindings(allFindings);
+    setScanMeta({
+      source: sources.join(', '),
+      scannedFiles,
+      skippedFiles,
+      bytesScanned,
+      seconds: (performance.now() - started) / 1000,
+    });
+    if (scannedFiles === 0) {
+      setNotice({
+        kind: 'warn',
+        text: 'No code or config files were found to scan. KeyShield skips dependency folders (node_modules), build output, images and other binary files.',
+      });
+    }
+  }
+
+  async function handleFiles(list) {
+    const files = [...list];
+    if (!files.length || busy) return;
+    const jobs = [];
+    const loose = files.filter((f) => !isZip(f));
+    if (loose.length) {
+      jobs.push({
+        source: loose.length === 1 ? loose[0].name : `${loose.length} files`,
+        entries: fileEntries(loose),
+        filterExtensions: false,
+      });
+    }
+    for (const zipFile of files.filter(isZip)) {
+      if (zipFile.size > MAX_ZIP_BYTES) {
+        setNotice({
+          kind: 'error',
+          text: `${zipFile.name} is ${formatBytes(zipFile.size)}. KeyShield scans zips up to ${formatBytes(MAX_ZIP_BYTES)} in the browser — please remove large media or dependency folders and zip again.`,
+        });
+        continue;
+      }
+      if (zipFile.size > LARGE_ZIP_BYTES) {
+        setNotice({
+          kind: 'warn',
+          text: `${zipFile.name} is ${formatBytes(zipFile.size)} — a large zip. Only code and config files inside will be scanned, so it should still finish quickly, but a slow device may take longer.`,
+        });
+      }
+      setProgress({ done: 0, total: 0, label: `Opening ${zipFile.name}` });
+      try {
+        const entries = await readZipEntries(zipFile);
+        jobs.push({ source: zipFile.name, entries, filterExtensions: true });
+      } catch {
+        setProgress(null);
+        setNotice({ kind: 'error', text: `Could not open ${zipFile.name}. It may not be a valid zip file.` });
+      }
+    }
+    if (jobs.length) await runScan(jobs);
+    else setProgress(null);
+  }
+
+  async function handleFolder(list) {
+    const files = [...list];
+    if (!files.length || busy) return;
+    const root = (files[0].webkitRelativePath || '').split('/')[0] || 'folder';
+    await runScan([{
+      source: `${root}/ (${files.length} files)`,
+      entries: fileEntries(files),
+      filterExtensions: true,
+    }]);
+  }
+
   async function copyReport() {
-    await navigator.clipboard.writeText(buildReport(findings));
+    await navigator.clipboard.writeText(buildReport(findings, scanMeta || {}));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   }
 
   function downloadReport() {
-    const blob = new Blob([buildReport(findings)], { type: 'text/plain' });
+    const blob = new Blob([buildReport(findings, scanMeta || {})], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'keyshield-report.txt';
+    a.download = 'keyshield-report.md';
     a.click();
     URL.revokeObjectURL(url);
   }
+
+  const progressPct = progress && progress.total > 0
+    ? Math.round((progress.done / progress.total) * 100)
+    : 0;
 
   return (
     <div className="page">
@@ -65,7 +178,7 @@ export default function App() {
         <div className="header-inner">
           <div>
             <h1>🛡️ KeyShield</h1>
-            <p>Scan your code for leaked API keys before you ship.</p>
+            <p>Scan your code, folder or project zip for leaked API keys before you ship.</p>
           </div>
           <a className="insta" href="https://www.instagram.com/money.mantra.hindi/" target="_blank" rel="noreferrer">
             @money.mantra.hindi
@@ -76,7 +189,7 @@ export default function App() {
       <main className="main">
         <div className="privacy">
           🔒 <strong>Private by design:</strong> scanning happens in your browser.
-          Your code is never uploaded to a server.
+          Your code, folder and zip are never uploaded to a server.
         </div>
 
         <section
@@ -86,15 +199,21 @@ export default function App() {
           onDrop={(e) => { e.preventDefault(); setDragging(false); handleFiles(e.dataTransfer.files); }}
         >
           <div className="panel-head">
-            <h2>1. Paste code or drop files</h2>
+            <h2>1. Paste code, drop a zip, or choose a folder</h2>
             <div className="actions">
-              <button type="button" onClick={() => { clearAll(); setCode(SAMPLE_CODE); }}>
+              <button type="button" disabled={busy} onClick={() => { clearAll(); setCode(SAMPLE_CODE); }}>
                 Try sample code
               </button>
-              <button type="button" onClick={() => fileInput.current.click()}>
+              <button type="button" disabled={busy} onClick={() => zipInput.current.click()}>
+                Choose zip
+              </button>
+              <button type="button" disabled={busy} onClick={() => folderInput.current.click()}>
+                Choose folder
+              </button>
+              <button type="button" disabled={busy} onClick={() => fileInput.current.click()}>
                 Choose files
               </button>
-              {(code || fileFindings) && (
+              {(code || fileFindings) && !busy && (
                 <button type="button" onClick={clearAll}>Clear</button>
               )}
             </div>
@@ -104,25 +223,73 @@ export default function App() {
             type="file"
             multiple
             hidden
-            onChange={(e) => handleFiles(e.target.files)}
+            onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
           />
-          {fileNames.length > 0 && (
-            <p className="files">Scanned files: {fileNames.join(', ')}</p>
+          <input
+            ref={zipInput}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
+          />
+          <input
+            ref={(el) => {
+              folderInput.current = el;
+              if (el) {
+                el.setAttribute('webkitdirectory', '');
+                el.setAttribute('directory', '');
+              }
+            }}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => { handleFolder(e.target.files); e.target.value = ''; }}
+          />
+
+          {notice && <p className={`notice ${notice.kind}`}>{notice.text}</p>}
+
+          {busy && (
+            <div className="progress" role="progressbar" aria-valuenow={progressPct} aria-valuemin="0" aria-valuemax="100">
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${progress.total ? progressPct : 8}%` }} />
+              </div>
+              <p className="progress-label">
+                {progress.total > 0
+                  ? `Scanning ${progress.label} — ${progress.done} of ${progress.total} files (${progressPct}%)`
+                  : `${progress.label}…`}
+              </p>
+            </div>
           )}
+
+          {scanMeta && !busy && (
+            <p className="files">
+              Scanned {scanMeta.scannedFiles} file{scanMeta.scannedFiles === 1 ? '' : 's'}
+              {' '}({formatBytes(scanMeta.bytesScanned)} of code) from {scanMeta.source}
+              {' '}in {scanMeta.seconds.toFixed(1)}s
+              {scanMeta.skippedFiles > 0 && ` · skipped ${scanMeta.skippedFiles} (dependencies, binaries, build output, oversized)`}
+            </p>
+          )}
+
           <textarea
             value={code}
-            onChange={(e) => { setCode(e.target.value); setFileFindings(null); setFileNames([]); }}
+            onChange={(e) => { setCode(e.target.value); setFileFindings(null); setScanMeta(null); }}
             placeholder="Paste your code, .env file, or config here…"
             spellCheck={false}
             rows={12}
           />
-          <p className="hint">Tip: drop your whole project files, including .env — KeyShield checks them all.</p>
+          <p className="hint">
+            Tip: drop your whole project zip (up to 100 MB works smoothly) or choose the project
+            folder. KeyShield opens it in your browser and scans only code and config files —
+            node_modules, images and build output are skipped, so results come in seconds.
+          </p>
         </section>
 
         <section className="panel">
           <h2>2. Result</h2>
-          {!scanned ? (
-            <p className="empty">Paste code above and the result appears here instantly.</p>
+          {!scanned && !busy ? (
+            <p className="empty">Paste code, drop a zip or choose a folder above and the result appears here.</p>
+          ) : busy && !fileFindings ? (
+            <p className="empty">Scanning…</p>
           ) : (
             <>
               <div className={`status ${status.cls}`}>
@@ -139,20 +306,28 @@ export default function App() {
                   it is not a guarantee that your app is safe.
                 </p>
               ) : (
-                <ul className="findings">
-                  {findings.map((f, i) => (
-                    <li key={i} className={`finding ${f.severity}`}>
-                      <div className="finding-head">
-                        <span className={`badge ${f.severity}`}>{f.severity}</span>
-                        <strong>{f.name}</strong>
-                        <span className="where">{f.file}:{f.line}</span>
-                        <code>{f.masked}</code>
-                      </div>
-                      <p><strong>Why it matters:</strong> {f.why}</p>
-                      <p><strong>Fix:</strong> {f.fix}</p>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <ul className="findings">
+                    {findings.slice(0, MAX_SHOWN_FINDINGS).map((f, i) => (
+                      <li key={i} className={`finding ${f.severity}`}>
+                        <div className="finding-head">
+                          <span className={`badge ${f.severity}`}>{f.severity}</span>
+                          <strong>{f.name}</strong>
+                          <span className="where">{f.file}:{f.line}</span>
+                          <code>{f.masked}</code>
+                        </div>
+                        <p><strong>Why it matters:</strong> {f.why}</p>
+                        <p><strong>Fix:</strong> {f.fix}</p>
+                      </li>
+                    ))}
+                  </ul>
+                  {findings.length > MAX_SHOWN_FINDINGS && (
+                    <p className="hint">
+                      Showing the first {MAX_SHOWN_FINDINGS} of {findings.length} findings —
+                      download the report for the full list.
+                    </p>
+                  )}
+                </>
               )}
 
               <div className="actions report-actions">
@@ -173,6 +348,7 @@ export default function App() {
             {RULES.map((r) => <span key={r.id} className="chip">{r.name}</span>)}
             <span className="chip">VITE_ / NEXT_PUBLIC_ secret trap</span>
             <span className="chip">.env file exposure</span>
+            <span className="chip">Whole folder / project zip</span>
           </div>
           <p className="hint">
             Publishable keys that are safe in frontend code (Stripe pk_, Supabase anon/publishable,

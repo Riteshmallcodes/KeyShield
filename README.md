@@ -5,9 +5,9 @@
 Scan your code for leaked API keys, tokens and secrets before you ship —
 built for vibe coders and developers who build fast with AI tools.
 
-Paste code or drop your project files (including `.env`). KeyShield checks
-them **entirely in your browser** and tells you what leaked, how dangerous
-it is, and exactly how to fix it.
+Paste code, drop your **whole project zip**, or choose the **project
+folder**. KeyShield checks it **entirely in your browser** and tells you
+what leaked, how dangerous it is, and exactly how to fix it.
 
 ## Why
 
@@ -33,7 +33,13 @@ wiped database. KeyShield catches the common cases in seconds.
 - **Masked values only** — the full key is never displayed or put in reports
 - **Low false positives** — publishable keys (Stripe `pk_`, Supabase
   anon/publishable, Razorpay key ID) and placeholders are ignored
-- **Copy / download report**
+- **Whole project scan** — drop a zip (up to 100 MB works smoothly) or
+  pick a folder; only code/config files are opened, while
+  `node_modules`, `.git`, build output, lockfiles, images and other
+  binaries are skipped without decompressing, so results come in seconds
+  with a live progress bar
+- **Copy / download report** (Markdown, with file path, line, severity
+  and fix steps for every finding)
 - **100% private** — no server, no upload, no tracking of your code
 - Mobile responsive, dark security-dashboard UI
 
@@ -77,8 +83,10 @@ npm test        # scanner unit tests
 npm run build   # production build into docs/ (GitHub Pages)
 ```
 
-Built with React + Vite. Scanner logic lives in `src/lib/scanner.js` as
-pure, unit-tested functions.
+Built with React + Vite. Scanner logic lives in `src/lib/scanner.js` and
+zip/folder handling in `src/lib/archive.js` — pure, unit-tested
+functions (zip entries are filtered by path before anything is
+decompressed, then scanned in async chunks so the page never freezes).
 
 ## Author
 

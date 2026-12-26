@@ -133,8 +133,23 @@ const FRONTEND_PREFIX = /\b(VITE_|NEXT_PUBLIC_|REACT_APP_|EXPO_PUBLIC_)([A-Z0-9_
 const SECRET_WORDS = /(SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|API_KEY|ACCESS_KEY|SERVICE_ROLE)/;
 const SAFE_PUBLIC = /^(pk_(live|test)_|sb_publishable_|rzp_(live|test)_)/;
 
-function lineOf(text, index) {
-  return text.slice(0, index).split('\n').length;
+// Precompute line-start offsets once per file so finding the line of
+// each match stays fast even in large files with many matches.
+function makeLineLookup(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\n') starts.push(i + 1);
+  }
+  return (index) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (starts[mid] <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
 }
 
 function decodeJwtPayload(token) {
@@ -154,6 +169,7 @@ export function scanText(text, fileName = 'pasted code') {
   if (!text) return [];
   const findings = [];
   const seen = new Set();
+  const lineOf = makeLineLookup(text);
 
   const push = (f) => {
     const key = `${f.ruleId}|${f.masked}|${f.line}|${f.file}`;
@@ -182,7 +198,7 @@ export function scanText(text, fileName = 'pasted code') {
       }
       push({
         ruleId: rule.id, name, severity,
-        masked: mask(value), line: lineOf(text, m.index),
+        masked: mask(value), line: lineOf(m.index),
         why: rule.why, fix: rule.fix, file: fileName,
       });
     }
@@ -201,7 +217,7 @@ export function scanText(text, fileName = 'pasted code') {
       ruleId: 'frontend-secret',
       name: `Secret in ${prefix} variable (ships to browser)`,
       severity: 'critical',
-      masked: mask(value), line: lineOf(text, fm.index),
+      masked: mask(value), line: lineOf(fm.index),
       why: `${prefix} variables are copied into the JavaScript bundle at build time. Anyone can read this value in DevTools.`,
       fix: 'Remove the prefix, read the value only in server code, and rotate the secret — the deployed bundle already exposed it.',
       file: fileName,
@@ -212,21 +228,29 @@ export function scanText(text, fileName = 'pasted code') {
   return findings.sort((a, b) => order[a.severity] - order[b.severity] || a.line - b.line);
 }
 
+/**
+ * Scan one named file: the .env-file warning plus all secret patterns.
+ * Used for loose files, folder uploads and zip entries alike.
+ */
+export function scanOneFile(name, text) {
+  const findings = [];
+  if (/(^|\/)\.env(\.|$)/.test(name) && !/example|sample|template/.test(name)) {
+    findings.push({
+      ruleId: 'env-file', name: '.env file included', severity: 'high',
+      masked: name, line: 1,
+      why: 'A real .env file usually holds live secrets. If this file reaches GitHub, every value in it is public.',
+      fix: 'Add .env to .gitignore, commit only .env.example with empty values, and rotate anything already pushed.',
+      file: name,
+    });
+  }
+  findings.push(...scanText(text, name));
+  return findings;
+}
+
 export function scanFiles(files) {
   // files: [{ name, text }]
   const all = [];
-  for (const f of files) {
-    if (/(^|\/)\.env(\.|$)/.test(f.name) && !/example|sample|template/.test(f.name)) {
-      all.push({
-        ruleId: 'env-file', name: '.env file included', severity: 'high',
-        masked: f.name, line: 1,
-        why: 'A real .env file usually holds live secrets. If this file reaches GitHub, every value in it is public.',
-        fix: 'Add .env to .gitignore, commit only .env.example with empty values, and rotate anything already pushed.',
-        file: f.name,
-      });
-    }
-    all.push(...scanText(f.text, f.name));
-  }
+  for (const f of files) all.push(...scanOneFile(f.name, f.text));
   const order = { critical: 0, high: 1, medium: 2 };
   return all.sort((a, b) => order[a.severity] - order[b.severity]);
 }
@@ -238,13 +262,20 @@ export function summarize(findings) {
   return { counts, total: findings.length, status };
 }
 
-export function buildReport(findings) {
+export function buildReport(findings, meta = {}) {
   const { counts, total } = summarize(findings);
   const lines = [
-    'KeyShield scan report',
-    `Findings: ${total} (Critical ${counts.critical}, High ${counts.high}, Medium ${counts.medium})`,
+    '# KeyShield scan report',
     '',
   ];
+  if (meta.source) lines.push(`Source: ${meta.source}`);
+  if (typeof meta.scannedFiles === 'number') {
+    lines.push(`Files scanned: ${meta.scannedFiles}${typeof meta.skippedFiles === 'number' ? ` · Files skipped: ${meta.skippedFiles}` : ''}`);
+  }
+  lines.push(
+    `Findings: ${total} (Critical ${counts.critical}, High ${counts.high}, Medium ${counts.medium})`,
+    '',
+  );
   for (const f of findings) {
     lines.push(`[${f.severity.toUpperCase()}] ${f.name} — ${f.file}:${f.line} — ${f.masked}`);
     lines.push(`  Why: ${f.why}`);

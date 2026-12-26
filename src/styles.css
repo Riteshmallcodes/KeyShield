@@ -44,6 +44,23 @@ button {
   border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer;
 }
 button:hover { border-color: #22c55e; color: #fff; }
+button:disabled { opacity: .45; cursor: wait; }
+button:disabled:hover { border-color: #475569; color: #e2e8f0; }
+.notice {
+  border-radius: 10px; padding: 11px 14px; margin: 12px 0 0; font-size: 14.5px; line-height: 1.5;
+}
+.notice.warn { background: #451a03; border: 1px solid #d97706; color: #fde68a; }
+.notice.error { background: #450a0a; border: 1px solid #dc2626; color: #fecaca; }
+.progress { margin-top: 14px; }
+.progress-track {
+  height: 12px; background: #0b1120; border: 1px solid #334155;
+  border-radius: 999px; overflow: hidden;
+}
+.progress-fill {
+  height: 100%; background: linear-gradient(90deg, #16a34a, #4ade80);
+  border-radius: 999px; transition: width .15s ease;
+}
+.progress-label { margin: 8px 0 0; color: #bbf7d0; font-size: 14px; word-break: break-word; }
 textarea {
   width: 100%; margin-top: 12px; padding: 12px;
   background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 10px;
@@ -72,7 +89,7 @@ textarea:focus { outline: 2px solid #22c55e; outline-offset: 1px; }
 .finding.medium { border-left-color: #eab308; }
 .finding-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .finding-head strong { color: #fff; }
-.where { color: #93c5fd; font-size: 13px; }
+.where { color: #93c5fd; font-size: 13px; word-break: break-all; }
 .finding code {
   background: #1e293b; padding: 2px 8px; border-radius: 6px; font-size: 13px; color: #fca5a5;
 }
