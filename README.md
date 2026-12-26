@@ -32,7 +32,13 @@ wiped database. KeyShield catches the common cases in seconds.
 - **Severity + fix steps** for every finding, in plain English
 - **Masked values only** — the full key is never displayed or put in reports
 - **Low false positives** — publishable keys (Stripe `pk_`, Supabase
-  anon/publishable, Razorpay key ID) and placeholders are ignored
+  anon/publishable, Razorpay key ID), placeholders, and word-like dummy
+  values (`expired-signature`, `saved-wallet`, …) are ignored; the generic
+  `api_key = "…"` rule only fires on random-looking values (mixed character
+  classes + high entropy), generic values in test files are reported softly
+  as "likely a dummy — verify manually" (provider-format keys stay
+  critical), and the same secret found in several folders is reported
+  once with every location listed
 - **Whole project scan** — drop a zip (up to 100 MB works smoothly) or
   pick a folder; only code/config files are opened, while
   `node_modules`, `.git`, build output, lockfiles, images and other

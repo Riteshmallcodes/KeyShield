@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanText, scanFiles, summarize, buildReport, SAMPLE_CODE } from '../src/lib/scanner.js';
+import {
+  scanText, scanFiles, summarize, buildReport, SAMPLE_CODE,
+  looksLikeRealSecret, isWordLike, isTestFile,
+} from '../src/lib/scanner.js';
 
 const ids = (findings) => findings.map((f) => f.ruleId);
 
@@ -114,4 +117,122 @@ test('sample code produces critical findings', () => {
   const s = summarize(f);
   assert.equal(s.status, 'danger');
   assert.ok(s.counts.critical >= 3);
+});
+
+// --- False-positive regression suite -------------------------------------
+// A real user scan once reported 27 findings that were all dummy strings
+// in test files ("expired-signature", "saved-wallet", "other-wallet")
+// repeated across three duplicate folders. None of that may ever come
+// back: word-like dummies are not secrets, and duplicates count once.
+
+test('regression: dummy strings in duplicated test folders give zero findings', () => {
+  const gemini = [
+    'const apiKey = "expired-signature";',
+    'const secret_key = "expired-signature";',
+    'const authToken = "expired-signature";',
+  ].join('\n');
+  const heygen = [
+    'const apiKey = "saved-wallet";',
+    'const apiSecret = "other-wallet";',
+    'const access_token = "saved-wallet";',
+  ].join('\n');
+  const files = [];
+  for (const dir of ['.agents', '.claude', 'agent']) {
+    files.push({ name: `${dir}/gemini-pipeline.test.mjs`, text: gemini });
+    files.push({ name: `${dir}/heygen.test.mjs`, text: heygen });
+  }
+  const f = scanFiles(files);
+  assert.equal(f.length, 0);
+  assert.equal(summarize(f).status, 'clean');
+});
+
+test('word-like and dummy generic values are ignored even in production code', () => {
+  const dummies = [
+    'expired-signature', 'saved-wallet', 'other-wallet',
+    'primary-secret-value', 'production-key-1', 'HelloWorldSecret',
+    'correcthorsebatterystaple', 'test-api-key-123', 'dummy-value-here-123',
+    'changeme123456', 'token-abcdef123456', 'your-api-key-here',
+  ];
+  for (const value of dummies) {
+    const f = scanText(`const api_key = "${value}";`, 'src/config.js');
+    assert.equal(f.length, 0, `should ignore ${value}`);
+    assert.equal(looksLikeRealSecret(value), false, `looksLikeRealSecret(${value})`);
+  }
+  assert.ok(isWordLike('expired-signature'));
+  assert.ok(isWordLike('saved-wallet'));
+  assert.equal(isWordLike(GENERIC_SECRET), false);
+});
+
+test('real-looking generic secrets are still flagged', () => {
+  assert.ok(looksLikeRealSecret(GENERIC_SECRET));
+  const cases = [
+    `const api_key = "${GENERIC_SECRET}";`,
+    `API_KEY=${GENERIC_SECRET}`,
+    `"api_key": "${GENERIC_SECRET}"`,
+    'const api_key = "9f8e7d6c5b4a3210fedcba98";', // hex token
+    'const api_key = "550e8400-e29b-41d4-a716-446655440000";', // UUID key
+  ];
+  for (const code of cases) {
+    const f = scanText(code, 'src/config.js');
+    assert.ok(ids(f).includes('generic-secret'), `should flag: ${code}`);
+    assert.equal(f.find((x) => x.ruleId === 'generic-secret').severity, 'high');
+  }
+});
+
+test('generic secret in a test file is medium, provider key stays critical', () => {
+  const generic = scanText(`const api_key = "${GENERIC_SECRET}";`, 'src/config.test.js');
+  assert.equal(generic.length, 1);
+  assert.equal(generic[0].severity, 'medium');
+  assert.match(generic[0].name, /likely a dummy value, verify manually/);
+
+  const provider = scanText(`const k = "${OPENAI_KEY}";`, 'src/config.test.js');
+  assert.ok(provider.some((f) => f.ruleId === 'openai-key' && f.severity === 'critical'));
+
+  assert.ok(isTestFile('gemini-pipeline.test.mjs'));
+  assert.ok(isTestFile('src/__tests__/auth.js'));
+  assert.ok(isTestFile('tests/test_auth.py'));
+  assert.equal(isTestFile('src/config.js'), false);
+});
+
+test('duplicate findings across folders merge into one with all locations', () => {
+  const code = `const api_key = "${GENERIC_SECRET}";`;
+  const f = scanFiles([
+    { name: '.agents/src/config.js', text: code },
+    { name: '.claude/src/config.js', text: code },
+    { name: 'agent/src/config.js', text: code },
+  ]);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].occurrences, 3);
+  assert.equal(f[0].locations.length, 3);
+  const report = buildReport(f);
+  assert.match(report, /found in 3 places/);
+  assert.match(report, /\.agents\/src\/config\.js:1/);
+  assert.match(report, /agent\/src\/config\.js:1/);
+});
+
+test('same secret in test and production merges at the higher severity', () => {
+  const code = `const api_key = "${GENERIC_SECRET}";`;
+  const f = scanFiles([
+    { name: 'src/config.test.js', text: code },
+    { name: 'src/config.js', text: code },
+  ]);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].severity, 'high');
+  assert.equal(f[0].occurrences, 2);
+});
+
+test('frontend trap ignores dummy values but flags real ones', () => {
+  assert.equal(scanText('VITE_API_KEY=expired-signature', '.env').length, 0);
+  assert.equal(scanText('NEXT_PUBLIC_API_KEY=saved-wallet', '.env').length, 0);
+  const real = scanText(`VITE_API_KEY=${GENERIC_SECRET}`, '.env');
+  assert.ok(real.some((f) => f.ruleId === 'frontend-secret' && f.severity === 'critical'));
+});
+
+test('dummy database URLs are ignored, real ones flagged', () => {
+  assert.equal(
+    scanText('DATABASE_URL=postgres://user:password@localhost:5432/app', 'src/db.js').length, 0);
+  assert.equal(
+    scanText('DATABASE_URL=postgres://postgres:postgres@db:5432/app', 'src/db.js').length, 0);
+  const real = scanText(`DATABASE_URL=${DATABASE_URL}`, 'src/db.js');
+  assert.ok(ids(real).includes('database-url'));
 });

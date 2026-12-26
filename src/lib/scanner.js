@@ -29,6 +29,181 @@ export function shannonEntropy(str) {
   return h;
 }
 
+// --- False-positive control for the generic rule ---------------------------
+// Provider patterns (sk-, AIza, AKIA…) have a known format, so a match is
+// almost certainly a real key. The generic "api_key = …" rule has no known
+// format, so it must judge the value itself. Real secrets are random:
+// mixed character classes, high entropy, no readable words. Dummy values
+// in tests and docs are the opposite — readable words like
+// "expired-signature" or "saved-wallet", placeholder markers, keyboard
+// sequences. Those must never be reported as leaks.
+
+const DUMMY_SEGMENTS = new Set([
+  'test', 'testing', 'dummy', 'fake', 'example', 'sample', 'expired',
+  'saved', 'other', 'placeholder', 'changeme', 'your', 'xxx', 'xxxx',
+  'mock', 'mocked', 'fixture', 'stub', 'demo', 'default', 'invalid',
+  'unknown', 'none', 'null', 'undefined', 'missing', 'redacted',
+  'hidden', 'masked', 'removed', 'revoked', 'empty', 'blank', 'insert',
+  'replace', 'todo', 'localhost',
+]);
+
+const DUMMY_PHRASE = /(12345|123456|qwerty|abc123|password|letmein|changeme|admin123|welcome123|x{3,})/i;
+
+function segmentsOf(value) {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function hasDummyMarker(value) {
+  if (DUMMY_PHRASE.test(value)) return true;
+  return segmentsOf(value).some((s) => DUMMY_SEGMENTS.has(s));
+}
+
+/**
+ * True when the value reads as words, not randomness: "expired-signature",
+ * "saved-wallet", "primary-secret-value", "HelloWorldSecret",
+ * "correcthorsebatterystaple", "production-key-1". A random letters-only
+ * token ("xKqPmZwRtYvNb") has constant case flips and is NOT word-like.
+ */
+export function isWordLike(value) {
+  if (!value) return true;
+  // A trailing "-123" does not make a phrase random.
+  const core = value.replace(/[-_]\d{1,6}$/, '');
+  if (!/^[A-Za-z]+(?:[-_./ ][A-Za-z]+)*$/.test(core)) return false;
+  const parts = core.split(/[-_./ ]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    const wordShaped = (s) =>
+      s === s.toLowerCase() || s === s.toUpperCase() ||
+      (s[0] === s[0].toUpperCase() && s.slice(1) === s.slice(1).toLowerCase());
+    return parts.every(wordShaped);
+  }
+  const single = parts[0];
+  if (single === single.toLowerCase() || single === single.toUpperCase()) return true;
+  // CamelCase words: humps of 3+ letters ("SuperSecretValue").
+  const humps = single.match(/[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+/g) || [];
+  return humps.length >= 2 && humps.every((h) => h.length >= 3);
+}
+
+function characterClasses(value) {
+  return {
+    lower: /[a-z]/.test(value),
+    upper: /[A-Z]/.test(value),
+    digit: /[0-9]/.test(value),
+    symbol: /[^A-Za-z0-9]/.test(value),
+  };
+}
+
+// Longest ascending/descending run inside letters or digits:
+// "abcdef", "123456", "zyxwvu" — keyboard/sequence filler, not randomness.
+function hasSequentialRun(value, minRun = 6) {
+  const runs = value.toLowerCase().match(/[a-z]+|[0-9]+/g) || [];
+  for (const run of runs) {
+    let asc = 1;
+    let desc = 1;
+    for (let i = 1; i < run.length; i += 1) {
+      const diff = run.charCodeAt(i) - run.charCodeAt(i - 1);
+      asc = diff === 1 ? asc + 1 : 1;
+      desc = diff === -1 ? desc + 1 : 1;
+      if (asc >= minRun || desc >= minRun) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Judge whether a generic assigned value looks like a real secret.
+ * `password: true` uses a lower entropy bar (human passwords are less
+ * random than API keys) but the same dummy/word-like rejection.
+ */
+export function looksLikeRealSecret(value, { password = false } = {}) {
+  if (!value || value.length < 12) return false;
+  if (value.includes('://')) return false; // a URL, not a secret
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false; // an email
+  if (isWordLike(value)) return false;
+
+  const cls = characterClasses(value);
+  const classCount = Object.values(cls).filter(Boolean).length;
+  if (classCount < 2) return false;
+
+  const entropy = shannonEntropy(value);
+  // Clearly random tail: a dummy-looking prefix ("test_…") does not save
+  // a long, high-entropy value — that is a hard-coded key, test-mode or not.
+  const strongRandom = value.length >= 20 && entropy >= 4.0 && classCount >= 3;
+  // Pure hex tokens get a longer leash: "fedcba" inside a hex string is
+  // chance, while "0123456789…" is still filler.
+  const isHex = /^[0-9a-f]+$/i.test(value);
+  if (hasSequentialRun(value, isHex ? 8 : 6) && !strongRandom) return false;
+  if (hasDummyMarker(value) && !strongRandom) return false;
+  if (isPlaceholder(value) && !strongRandom) return false;
+
+  if (password) return entropy >= 3.2;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) return true; // UUID key
+  if (/^[0-9a-f]+$/i.test(value) && value.length >= 16) return true; // hex token
+  if (!cls.digit && !cls.symbol && !(cls.lower && cls.upper)) return false;
+  const threshold = value.length >= 20 ? 3.6 : value.length >= 16 ? 3.65 : 3.5;
+  return entropy >= threshold;
+}
+
+/** Test/spec/fixture files: generic values there are usually dummies. */
+export function isTestFile(path) {
+  if (!path) return false;
+  const p = path.replace(/\\/g, '/');
+  if (/(^|\/)(__tests__|__mocks__|__fixtures__|tests?|specs?|fixtures?|testdata|e2e)(\/|$)/i.test(p)) return true;
+  if (/\.(test|spec|e2e)\.[a-z]+$/i.test(p)) return true;
+  if (/(_test|_spec|Test|Spec)\.[a-z]+$/i.test(p)) return true;
+  if (/(^|\/)test_[^/]+\.[a-z]+$/i.test(p)) return true;
+  return false;
+}
+
+function isExampleFile(path) {
+  return /(example|sample|template)/i.test(path || '');
+}
+
+const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2 };
+
+export function sortFindings(findings) {
+  return findings.sort((a, b) =>
+    SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+    String(a.file).localeCompare(String(b.file)) || a.line - b.line);
+}
+
+/**
+ * Merge duplicate findings: the same secret (same rule + masked value)
+ * found in several places — e.g. the same test file copied into
+ * .agents/, .claude/ and agent/ — becomes ONE finding that lists every
+ * location, instead of inflating the count. The highest severity wins.
+ */
+export function dedupeFindings(findings) {
+  const byKey = new Map();
+  for (const f of findings) {
+    const key = f.ruleId === 'env-file'
+      ? 'env-file|.env'
+      : `${f.ruleId}|${f.masked}`;
+    const locations = f.locations && f.locations.length
+      ? f.locations
+      : [{ file: f.file, line: f.line }];
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...f, locations: [...locations], occurrences: locations.length });
+      continue;
+    }
+    for (const loc of locations) {
+      if (!existing.locations.some((l) => l.file === loc.file && l.line === loc.line)) {
+        existing.locations.push(loc);
+      }
+    }
+    existing.occurrences = existing.locations.length;
+    if (SEVERITY_ORDER[f.severity] < SEVERITY_ORDER[existing.severity]) {
+      const merged = { ...f, locations: existing.locations, occurrences: existing.occurrences };
+      byKey.set(key, merged);
+    }
+  }
+  return sortFindings([...byKey.values()]);
+}
+
 // Each rule: id, name, severity, regex (global), why, fix
 export const RULES = [
   {
@@ -122,8 +297,11 @@ export const RULES = [
     fix: 'If this is a service_role or long-lived token, rotate it. Short-lived user tokens should not be hard-coded.',
   },
   {
+    // Capture 1 = variable name, capture 2 = quoted value,
+    // capture 3 = unquoted value (.env style). The value is then judged
+    // by looksLikeRealSecret() — word-like dummies never become findings.
     id: 'generic-secret', name: 'Hard-coded secret assignment', severity: 'high',
-    regex: /\b(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd)\s*[:=]\s*["']([^"'\s]{12,})["']/gi,
+    regex: /\b(api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd)["']?\s*[:=]\s*(?:["']([^"'\s]{12,})["']|([A-Za-z0-9][A-Za-z0-9_\-./+=]{15,})(?!\s*\())/gi,
     why: 'A secret-looking value is written directly in code. Anyone who gets the code gets the secret.',
     fix: 'Move it to a server-side environment variable and rotate the value if the code was shared.',
   },
@@ -161,32 +339,64 @@ function decodeJwtPayload(token) {
   }
 }
 
+const DEV_DB_PASSWORDS = new Set([
+  'postgres', 'mysql', 'mariadb', 'admin', 'root', 'user', 'secret',
+  'password', 'changeme', 'test', 'dev', 'local', 'docker', 'example',
+]);
+
 /**
- * Scan one text blob. Returns findings sorted critical → medium.
- * Each finding: { ruleId, name, severity, masked, line, why, fix, file }
+ * Scan one text blob. Returns findings sorted critical → medium,
+ * duplicates merged (see dedupeFindings).
+ * Each finding: { ruleId, name, severity, masked, line, why, fix, file,
+ *                 locations, occurrences }
  */
 export function scanText(text, fileName = 'pasted code') {
   if (!text) return [];
   const findings = [];
-  const seen = new Set();
   const lineOf = makeLineLookup(text);
-
-  const push = (f) => {
-    const key = `${f.ruleId}|${f.masked}|${f.line}|${f.file}`;
-    if (!seen.has(key)) { seen.add(key); findings.push(f); }
-  };
+  const inTestFile = isTestFile(fileName);
+  const inExampleFile = isExampleFile(fileName);
 
   for (const rule of RULES) {
     rule.regex.lastIndex = 0;
     let m;
     while ((m = rule.regex.exec(text)) !== null) {
-      const value = m[1] && rule.id !== 'database-url' ? m[1] : m[0];
-      const checkValue = rule.id === 'database-url' ? m[1] : value;
-      if (isPlaceholder(checkValue)) continue;
-      if (rule.id === 'generic-secret' && shannonEntropy(value) < 3.0) continue;
-
+      let value;
       let severity = rule.severity;
       let name = rule.name;
+      let why = rule.why;
+
+      if (rule.id === 'generic-secret') {
+        const varName = m[1];
+        value = m[2] || m[3];
+        // Unquoted member expression: apiKey = config.apiKey / process.env.X
+        if (m[3] && /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(value)) continue;
+        if (!looksLikeRealSecret(value, { password: /pass/i.test(varName) })) continue;
+        if (inTestFile || inExampleFile) {
+          // A random-looking value in a test/example file is usually a
+          // fixture. Report it softly instead of crying leak — but a
+          // provider-format key (other rules) stays critical even here.
+          severity = 'medium';
+          name = inTestFile
+            ? 'Hard-coded secret assignment (in test file — likely a dummy value, verify manually)'
+            : 'Hard-coded secret assignment (in example file — likely a dummy value, verify manually)';
+          why = 'This value looks random, but it sits in a test/example file, where dummy fixtures are normal. Verify manually: if it is a real secret, move it to a server-side environment variable and rotate it.';
+        }
+      } else if (rule.id === 'database-url') {
+        value = m[0];
+        const password = m[1];
+        if (isPlaceholder(password) || hasDummyMarker(password) ||
+            DEV_DB_PASSWORDS.has(password.toLowerCase()) || isWordLike(password)) {
+          continue; // local-dev / dummy connection string
+        }
+      } else if (rule.id === 'razorpay-secret') {
+        value = m[1];
+        if (isPlaceholder(value) || hasDummyMarker(value) || isWordLike(value)) continue;
+      } else {
+        value = m[1] || m[0];
+        if (isPlaceholder(value)) continue;
+      }
+
       if (rule.id === 'jwt') {
         const payload = decodeJwtPayload(m[0]);
         if (payload && payload.role === 'service_role') {
@@ -196,10 +406,13 @@ export function scanText(text, fileName = 'pasted code') {
           continue; // anon key is public by design when RLS is on
         }
       }
-      push({
+      const line = lineOf(m.index);
+      findings.push({
         ruleId: rule.id, name, severity,
-        masked: mask(value), line: lineOf(m.index),
-        why: rule.why, fix: rule.fix, file: fileName,
+        masked: mask(value), line,
+        why, fix: rule.fix, file: fileName,
+        locations: [{ file: fileName, line }], occurrences: 1,
+        ...(inTestFile ? { inTestFile: true } : {}),
       });
     }
   }
@@ -209,23 +422,29 @@ export function scanText(text, fileName = 'pasted code') {
   let fm;
   while ((fm = FRONTEND_PREFIX.exec(text)) !== null) {
     const [, prefix, rest, value] = fm;
-    if (isPlaceholder(value) || SAFE_PUBLIC.test(value)) continue;
+    if (SAFE_PUBLIC.test(value)) continue;
     const looksSecretName = SECRET_WORDS.test(rest);
     const looksSecretValue = /^(sk-|sk_|rk_|ghp_|AKIA|AIza|sb_secret_|whsec_)/.test(value);
     if (!looksSecretName && !looksSecretValue) continue;
-    push({
+    // Name alone is not enough: VITE_API_KEY=expired-signature is a dummy,
+    // not a leak. A provider-format value is always reported.
+    if (!looksSecretValue && !looksLikeRealSecret(value)) continue;
+    if (looksSecretValue && isPlaceholder(value)) continue;
+    const line = lineOf(fm.index);
+    findings.push({
       ruleId: 'frontend-secret',
       name: `Secret in ${prefix} variable (ships to browser)`,
       severity: 'critical',
-      masked: mask(value), line: lineOf(fm.index),
+      masked: mask(value), line,
       why: `${prefix} variables are copied into the JavaScript bundle at build time. Anyone can read this value in DevTools.`,
       fix: 'Remove the prefix, read the value only in server code, and rotate the secret — the deployed bundle already exposed it.',
       file: fileName,
+      locations: [{ file: fileName, line }], occurrences: 1,
+      ...(inTestFile ? { inTestFile: true } : {}),
     });
   }
 
-  const order = { critical: 0, high: 1, medium: 2 };
-  return findings.sort((a, b) => order[a.severity] - order[b.severity] || a.line - b.line);
+  return dedupeFindings(findings);
 }
 
 /**
@@ -241,6 +460,7 @@ export function scanOneFile(name, text) {
       why: 'A real .env file usually holds live secrets. If this file reaches GitHub, every value in it is public.',
       fix: 'Add .env to .gitignore, commit only .env.example with empty values, and rotate anything already pushed.',
       file: name,
+      locations: [{ file: name, line: 1 }], occurrences: 1,
     });
   }
   findings.push(...scanText(text, name));
@@ -248,11 +468,10 @@ export function scanOneFile(name, text) {
 }
 
 export function scanFiles(files) {
-  // files: [{ name, text }]
+  // files: [{ name, text }] — duplicates across files/folders are merged.
   const all = [];
   for (const f of files) all.push(...scanOneFile(f.name, f.text));
-  const order = { critical: 0, high: 1, medium: 2 };
-  return all.sort((a, b) => order[a.severity] - order[b.severity]);
+  return dedupeFindings(all);
 }
 
 export function summarize(findings) {
@@ -277,7 +496,11 @@ export function buildReport(findings, meta = {}) {
     '',
   );
   for (const f of findings) {
-    lines.push(`[${f.severity.toUpperCase()}] ${f.name} — ${f.file}:${f.line} — ${f.masked}`);
+    const places = f.occurrences > 1 ? ` — found in ${f.occurrences} places` : '';
+    lines.push(`[${f.severity.toUpperCase()}] ${f.name} — ${f.file}:${f.line} — ${f.masked}${places}`);
+    if (f.occurrences > 1 && f.locations) {
+      for (const loc of f.locations) lines.push(`  - ${loc.file}:${loc.line}`);
+    }
     lines.push(`  Why: ${f.why}`);
     lines.push(`  Fix: ${f.fix}`);
   }

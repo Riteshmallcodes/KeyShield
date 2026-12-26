@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { scanText, summarize, buildReport, SAMPLE_CODE, RULES } from './lib/scanner.js';
+import { scanText, summarize, buildReport, dedupeFindings, SAMPLE_CODE, RULES } from './lib/scanner.js';
 import { buildFixPrompt } from './lib/fixPrompt.js';
 import {
   readZipEntries, fileEntries, selectEntries, scanEntries,
@@ -88,9 +88,7 @@ export default function App() {
     } finally {
       setProgress(null);
     }
-    const order = { critical: 0, high: 1, medium: 2 };
-    allFindings.sort((a, b) => order[a.severity] - order[b.severity] || a.file.localeCompare(b.file) || a.line - b.line);
-    setFileFindings(allFindings);
+    setFileFindings(dedupeFindings(allFindings));
     setScanMeta({
       source: sources.join(', '),
       scannedFiles,
@@ -349,7 +347,17 @@ export default function App() {
                           <strong>{f.name}</strong>
                           <span className="where">{f.file}:{f.line}</span>
                           <code>{f.masked}</code>
+                          {f.occurrences > 1 && (
+                            <span className="where">found in {f.occurrences} places</span>
+                          )}
                         </div>
+                        {f.occurrences > 1 && f.locations && (
+                          <ul className="locations">
+                            {f.locations.map((loc, j) => (
+                              <li key={j}>{loc.file}:{loc.line}</li>
+                            ))}
+                          </ul>
+                        )}
                         <p><strong>Why it matters:</strong> {f.why}</p>
                         <p><strong>Fix:</strong> {f.fix}</p>
                       </li>
@@ -396,7 +404,11 @@ export default function App() {
           </div>
           <p className="hint">
             Publishable keys that are safe in frontend code (Stripe pk_, Supabase anon/publishable,
-            Razorpay key ID) and placeholders like “your-api-key-here” are ignored on purpose.
+            Razorpay key ID), placeholders like “your-api-key-here”, and word-like dummy values
+            (for example “expired-signature” or “saved-wallet” in tests) are ignored on purpose.
+            The same secret found in several folders is reported once, with every location listed.
+            No scanner is 100% accurate — KeyShield checks known formats and random-looking values,
+            so always verify a finding before you rotate, and never treat a clean result as a guarantee.
           </p>
         </section>
       </main>

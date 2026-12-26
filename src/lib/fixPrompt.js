@@ -11,10 +11,14 @@ export const MAX_PROMPT_FINDINGS = 100;
 
 function findingLines(findings) {
   const shown = findings.slice(0, MAX_PROMPT_FINDINGS);
-  const lines = shown.map((f, i) => [
-    `${i + 1}. [${f.severity.toUpperCase()}] ${f.name} — ${f.file}:${f.line} — masked value: ${f.masked}`,
-    `   Scanner note: ${f.fix}`,
-  ].join('\n'));
+  const lines = shown.map((f, i) => {
+    const head = `${i + 1}. [${f.severity.toUpperCase()}] ${f.name} — ${f.file}:${f.line} — masked value: ${f.masked}` +
+      (f.occurrences > 1 ? ` — found in ${f.occurrences} places` : '');
+    const places = f.occurrences > 1 && f.locations
+      ? f.locations.map((loc) => `   - ${loc.file}:${loc.line}`)
+      : [];
+    return [head, ...places, `   Scanner note: ${f.fix}`].join('\n');
+  });
   if (findings.length > shown.length) {
     lines.push(`…and ${findings.length - shown.length} more findings (see the full KeyShield report). Fix these first, then re-scan.`);
   }

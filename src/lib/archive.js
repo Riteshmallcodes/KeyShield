@@ -7,7 +7,7 @@
 // the remaining files are scanned in small async chunks so the page
 // never freezes. Everything stays in the browser.
 
-import { scanOneFile } from './scanner.js';
+import { scanOneFile, dedupeFindings } from './scanner.js';
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // skip single files over 2 MB
 export const LARGE_ZIP_BYTES = 100 * 1024 * 1024; // warn above 100 MB
@@ -149,9 +149,9 @@ export async function scanEntries(selected, onProgress) {
     }
   }
 
-  const order = { critical: 0, high: 1, medium: 2 };
-  findings.sort((a, b) => order[a.severity] - order[b.severity] || a.file.localeCompare(b.file) || a.line - b.line);
-  return { findings, scannedFiles: selected.length - unreadable, bytesScanned, unreadable };
+  // Same secret copied into several folders counts once, with all
+  // locations listed — not once per copy.
+  return { findings: dedupeFindings(findings), scannedFiles: selected.length - unreadable, bytesScanned, unreadable };
 }
 
 /**
