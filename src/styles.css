@@ -202,6 +202,40 @@ textarea:focus { outline: none; border-color: var(--emerald); background: #fff; 
 
 .report-actions { margin-top: 16px; }
 
+/* ---------- Fix prompt modal ---------- */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(6, 47, 34, 0.45);
+  backdrop-filter: blur(3px);
+  display: grid; place-items: center;
+  padding: 18px;
+}
+.modal {
+  background: #fff;
+  border: 1px solid rgba(205, 238, 218, 0.9);
+  border-radius: 22px;
+  box-shadow: 0 24px 60px rgba(6, 95, 70, 0.25);
+  padding: 24px 26px;
+  width: 100%; max-width: 720px;
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+}
+.modal-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+.modal-head h2 { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); }
+.modal-close {
+  padding: 7px 13px; font-size: 14px; line-height: 1;
+}
+.modal-hint { margin-top: 8px; }
+.prompt-text {
+  margin-top: 14px;
+  border: 1.5px solid var(--mint-border);
+  background: var(--mint-soft);
+  font-size: 13px;
+}
+.prompt-text:focus { border-color: var(--emerald); background: #fff; }
+
 /* ---------- Checks chips ---------- */
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip {

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { scanText, summarize, buildReport, SAMPLE_CODE, RULES } from './lib/scanner.js';
+import { buildFixPrompt } from './lib/fixPrompt.js';
 import {
   readZipEntries, fileEntries, selectEntries, scanEntries,
   formatBytes, LARGE_ZIP_BYTES, MAX_ZIP_BYTES,
@@ -24,6 +25,9 @@ export default function App() {
   const [progress, setProgress] = useState(null); // { done, total, label }
   const [notice, setNotice] = useState(null); // { kind: 'warn' | 'error', text }
   const [copied, setCopied] = useState(false);
+  const [fixPrompt, setFixPrompt] = useState(null); // string while modal is open
+  const [promptCopied, setPromptCopied] = useState(false);
+  const promptRef = useRef(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
   const zipInput = useRef(null);
@@ -156,6 +160,26 @@ export default function App() {
     await navigator.clipboard.writeText(buildReport(findings, scanMeta || {}));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  }
+
+  function openFixPrompt() {
+    setPromptCopied(false);
+    setFixPrompt(buildFixPrompt(findings, scanMeta || {}));
+  }
+
+  async function copyFixPrompt() {
+    try {
+      await navigator.clipboard.writeText(fixPrompt);
+      setPromptCopied(true);
+      setTimeout(() => setPromptCopied(false), 2000);
+    } catch {
+      // Clipboard blocked (permissions/insecure context): select the text
+      // so the user can copy it manually with Ctrl/Cmd+C.
+      if (promptRef.current) {
+        promptRef.current.focus();
+        promptRef.current.select();
+      }
+    }
   }
 
   function downloadReport() {
@@ -343,10 +367,12 @@ export default function App() {
               <div className="actions report-actions">
                 <button type="button" onClick={copyReport}>{copied ? 'Copied ✓' : 'Copy report'}</button>
                 <button type="button" className="primary" onClick={downloadReport}>Download report</button>
+                <button type="button" className="primary" onClick={openFixPrompt}>Fix prompt</button>
               </div>
               <p className="hint">
-                Found a real key? Rotate it first — deleting the line is not enough,
-                because the value stays in git history and deployed bundles.
+                {findings.length > 0
+                  ? 'Tap “Fix prompt” to get a ready-to-paste prompt for your AI coding tool — it lists every finding (masked) with step-by-step fix instructions. Found a real key? Rotate it first — deleting the line is not enough, because the value stays in git history and deployed bundles.'
+                  : 'Tap “Fix prompt” for a ready-to-paste hardening prompt that keeps secrets out of your project.'}
               </p>
             </>
           )}
@@ -375,6 +401,50 @@ export default function App() {
           </a>
         </p>
       </footer>
+
+      {fixPrompt !== null && (
+        <div
+          className="modal-overlay"
+          role="presentation"
+          onClick={() => setFixPrompt(null)}
+          onKeyDown={(e) => { if (e.key === 'Escape') setFixPrompt(null); }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Fix prompt for your AI coding tool"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h2>Fix prompt</h2>
+              <button type="button" className="modal-close" aria-label="Close" onClick={() => setFixPrompt(null)}>
+                ✕
+              </button>
+            </div>
+            <p className="hint modal-hint">
+              Paste this into your AI coding tool (Cursor, Claude Code, Copilot,
+              ChatGPT…) inside your project. Secret values are masked — the prompt
+              never contains a full key.
+            </p>
+            <textarea
+              ref={promptRef}
+              className="prompt-text"
+              value={fixPrompt}
+              readOnly
+              rows={16}
+              spellCheck={false}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="actions report-actions">
+              <button type="button" className="primary" onClick={copyFixPrompt}>
+                {promptCopied ? 'Copied ✓' : 'Copy prompt'}
+              </button>
+              <button type="button" onClick={() => setFixPrompt(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
