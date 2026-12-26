@@ -201,6 +201,7 @@ textarea:focus { outline: none; border-color: var(--emerald); background: #fff; 
 .badge.medium { background: #fde047; color: #713f12; }
 
 .report-actions { margin-top: 16px; }
+.report-actions button:disabled { cursor: not-allowed; }
 
 /* ---------- Fix prompt modal ---------- */
 .modal-overlay {
@@ -264,6 +265,8 @@ textarea:focus { outline: none; border-color: var(--emerald); background: #fff; 
   .report-actions button { flex: 1 1 140px; }
   textarea { font-size: 12.5px; padding: 14px; }
   .finding { padding: 14px; }
+  .modal-overlay { padding: 12px; }
+  .modal { padding: 20px 18px; border-radius: 18px; max-height: calc(100vh - 24px); }
 }
 
 @media (max-width: 380px) {

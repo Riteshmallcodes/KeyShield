@@ -40,12 +40,13 @@ wiped database. KeyShield catches the common cases in seconds.
   with a live progress bar
 - **Copy / download report** (Markdown, with file path, line, severity
   and fix steps for every finding)
-- **Fix prompt** — one click turns the scan into a ready-to-paste prompt
-  for your AI coding tool (Cursor, Claude Code, Copilot, ChatGPT…):
-  every finding (masked), plus step-by-step instructions to rotate the
+- **Get Fix Prompt** — when a scan finds leaks, one click turns the
+  report into a ready-to-paste prompt for your AI coding tool
+  (ChatGPT, Claude, Cursor…): every finding (masked — the prompt never
+  contains a full key), plus step-by-step instructions to rotate the
   keys, move secrets to server-side environment variables, protect
   `.env`, fix `VITE_` / `NEXT_PUBLIC_` exposure, purge git history and
-  verify the fix. A clean scan gets a hardening prompt instead
+  verify the fix
 - **100% private** — no server, no upload, no tracking of your code
 - Mobile responsive, dark security-dashboard UI
 

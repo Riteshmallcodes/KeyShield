@@ -367,12 +367,20 @@ export default function App() {
               <div className="actions report-actions">
                 <button type="button" onClick={copyReport}>{copied ? 'Copied ✓' : 'Copy report'}</button>
                 <button type="button" className="primary" onClick={downloadReport}>Download report</button>
-                <button type="button" className="primary" onClick={openFixPrompt}>Fix prompt</button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={openFixPrompt}
+                  disabled={findings.length === 0}
+                  title={findings.length === 0 ? 'No findings to fix — run a scan that finds a leak first' : undefined}
+                >
+                  Get Fix Prompt
+                </button>
               </div>
               <p className="hint">
                 {findings.length > 0
-                  ? 'Tap “Fix prompt” to get a ready-to-paste prompt for your AI coding tool — it lists every finding (masked) with step-by-step fix instructions. Found a real key? Rotate it first — deleting the line is not enough, because the value stays in git history and deployed bundles.'
-                  : 'Tap “Fix prompt” for a ready-to-paste hardening prompt that keeps secrets out of your project.'}
+                  ? 'Tap “Get Fix Prompt” to get a ready-to-paste prompt for your AI coding tool (ChatGPT, Claude, Cursor…) — it lists every finding (masked) with step-by-step fix instructions. Found a real key? Rotate it first — deleting the line is not enough, because the value stays in git history and deployed bundles.'
+                  : '“Get Fix Prompt” becomes available when a scan finds a leak — there is nothing to fix yet.'}
               </p>
             </>
           )}
